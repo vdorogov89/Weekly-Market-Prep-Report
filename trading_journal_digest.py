@@ -439,29 +439,42 @@ def duration_section(trades: list) -> list:
         lines.append("  (где не заполнено Open_Time/Close_Time, длительность округлена до суток)")
 
     wins = [t["holding_hours"] for t in usable if t["result_r"] > 0]
-    losses = [t["holding_hours"] for t in usable if t["result_r"] < 0]
+    stop_losses = [t["holding_hours"] for t in usable if t["result_r"] < 0 and t["exit_reason"] == "Стоп"]
+    other_losses = [t["holding_hours"] for t in usable if t["result_r"] < 0 and t["exit_reason"] != "Стоп"]
     lines.append("")
-    if len(wins) >= MIN_PER_SIDE_FOR_RULE and len(losses) >= MIN_PER_SIDE_FOR_RULE:
-        mw, ml = _median(wins), _median(losses)
-        lines.append(f"  Медиана удержания: прибыльные {fmt_hours(mw)}, убыточные {fmt_hours(ml)}")
-        if ml > 1.5 * mw:
+    if len(wins) >= MIN_PER_SIDE_FOR_RULE and (stop_losses or other_losses):
+        mw = _median(wins)
+        parts = [f"прибыльные {fmt_hours(mw)}"]
+        if stop_losses:
+            parts.append(f"убыточные по стопу {fmt_hours(_median(stop_losses))} ({len(stop_losses)})")
+        if other_losses:
+            parts.append(f"убыточные закрытые не по стопу {fmt_hours(_median(other_losses))} ({len(other_losses)})")
+        lines.append("  Медиана удержания: " + ", ".join(parts))
+        if len(other_losses) >= MIN_PER_SIDE_FOR_RULE and _median(other_losses) > 1.5 * mw:
             limit = mw * 1.5
             lines.append(
-                f"  Правило: убыточные сделки держатся заметно дольше прибыльных. "
+                f"  Правило: убыточные сделки, закрытые не по стопу, держатся заметно дольше прибыльных. "
                 f"Если сделка живёт дольше {fmt_hours(limit)} и не в плюсе, "
                 f"решение закрыть или оставить принимайте по плану, а не по надежде."
             )
-        elif mw > 1.5 * ml:
+        elif stop_losses and not other_losses:
+            lines.append(
+                "  Убытки закрывались по заранее выставленному стопу: долгое удержание тут плановое, "
+                "а не «по надежде». Нарушением было бы двигать стоп."
+            )
+        elif other_losses and _median(other_losses) * 1.5 < mw:
             lines.append(
                 "  Убытки вы режете быстро, а прибыль держите дольше: это здоровая картина. "
                 "Проверьте только, не закрываете ли прибыльные раньше цели."
             )
         else:
-            lines.append("  Длительность прибыльных и убыточных близка: правила по времени выхода из этих данных не видно.")
+            lines.append("  Длительность прибыльных и убыточных, закрытых не по стопу, близка или данных мало: "
+                         "правила по времени выхода из этих данных не видно.")
     else:
+        n_loss = len(stop_losses) + len(other_losses)
         lines.append(
             f"  Правило по времени выхода пока не формируется: нужно хотя бы {MIN_PER_SIDE_FOR_RULE} прибыльных "
-            f"и {MIN_PER_SIDE_FOR_RULE} убыточных закрытых сделок (сейчас {len(wins)} и {len(losses)})."
+            f"и убыточные сделки (сейчас {len(wins)} и {n_loss})."
         )
     lines.append("")
     return lines
@@ -659,6 +672,41 @@ def equity_curve_section(all_trades: list) -> list:
     return lines
 
 
+MIN_ALL_TIME = 10  # all-time block appears once the journal has this many trades with R
+
+
+def all_time_section(all_trades: list) -> list:
+    """Same breakdowns as the monthly ones but over every closed trade with R.
+    Only groups with enough trades are shown; the monthly numbers above are unchanged."""
+    ts = [t for t in all_trades if t.get("result_r") is not None]
+    if len(ts) < MIN_ALL_TIME:
+        return []
+    ov = _bucket_stats(ts)
+    lines = [f"\U0001F4DA За всё время ({ov['n']} сделок с R): итого {ov['total_r']:+.1f}R, "
+             f"винрейт {ov['win_rate']:.0f}%, среднее {ov['avg_r']:+.2f}R"]
+
+    def block(title, key_func, order=None, trades=None):
+        groups = compute_breakdown(trades if trades is not None else ts, key_func)
+        keys = [k for k in (order or []) if k in groups] + sorted(k for k in groups if k not in (order or []))
+        shown = [fmt_bucket(k, groups[k]) for k in keys if groups[k]["n"] >= MIN_SAMPLES_FOR_BREAKDOWN]
+        if shown:
+            lines.append(title)
+            lines.extend(shown)
+
+    block("  По тегам сетапа:", lambda t: t["setup"])
+    block("  По инструментам:", lambda t: t["instrument"])
+    block("  По причине выхода:", lambda t: t["exit_reason"] or "(не указана)", ("Стоп", "Тейк", "Вручную", "По времени"))
+    block("  По состоянию при входе:", lambda t: t["state"] or "(не указано)", ("Спокойствие", "Усталость", "Азарт"))
+    block("  По системе vs дискреция:", lambda t: "По системе" if t["rule_based"] == "да" else "Дискреция" if t["rule_based"] == "нет" else "Не указано")
+    fl = [t for t in ts if t["cftc_aligned"] in ("да", "нет")]
+    block("  CFTC по потоку:", lambda t: "С потоком" if t["cftc_aligned"] == "да" else "Против потока", trades=fl)
+    lv = [t for t in ts if t["cftc_level"] in ("да", "нет")]
+    block("  CFTC по уровню:", lambda t: "С большинством" if t["cftc_level"] == "да" else "Против большинства", trades=lv)
+    lines.append("  (группы меньше %d сделок не показываются)" % MIN_SAMPLES_FOR_BREAKDOWN)
+    lines.append("")
+    return lines
+
+
 def build_message(trades: list, period_start: date, period_end: date, issues: list = None, all_trades: list = None) -> str:
     period_label = f"{period_start.strftime('%d.%m.%Y')} — {period_end.strftime('%d.%m.%Y')}"
     lines = [f"\U0001F4D2 Статистика дневника трейдера за период {period_label}\n"]
@@ -798,6 +846,8 @@ def build_message(trades: list, period_start: date, period_end: date, issues: li
     if not shown_any:
         lines.append(f"  Пока нет тегов с {MIN_SAMPLES_FOR_BREAKDOWN}+ сделками для сравнения.")
 
+    lines.append("")
+    lines.extend(all_time_section(all_trades if all_trades is not None else trades))
     lines.append(
         "\n\u26A0\uFE0F Статистика считается по вашим собственным данным из таблицы, "
         "без каких-либо внешних сигналов — чем больше сделок, тем надёжнее выводы."
