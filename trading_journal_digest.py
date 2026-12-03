@@ -809,19 +809,44 @@ def build_message(trades: list, period_start: date, period_end: date, issues: li
 # Telegram
 # ---------------------------------------------------------------------
 
+def split_message(text: str, max_len: int = 3900) -> list:
+    """Split a long report into Telegram-sized parts at blank lines (never mid-block)."""
+    if len(text) <= max_len:
+        return [text]
+    parts, cur = [], ""
+    for block in text.split("\n\n"):
+        while len(block) > max_len:  # a single block longer than the limit: cut at a line break
+            cut = block.rfind("\n", 0, max_len)
+            cut = cut if cut > 0 else max_len
+            if cur:
+                parts.append(cur)
+                cur = ""
+            parts.append(block[:cut])
+            block = block[cut:].lstrip("\n")
+        cand = f"{cur}\n\n{block}" if cur else block
+        if len(cand) > max_len:
+            parts.append(cur)
+            cur = block
+        else:
+            cur = cand
+    if cur:
+        parts.append(cur)
+    return parts
+
+
 def send_telegram_message(text: str) -> None:
     if not TELEGRAM_TOKEN or not CHAT_ID:
         raise RuntimeError(
             "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not set. "
             "Set them as GitHub repo secrets (see README)."
         )
-    max_len = 4096  # Telegram rejects longer messages outright
-    if len(text) > max_len:
-        text = text[: max_len - 20].rstrip() + "\n…(обрезано)"
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    payload = {"chat_id": CHAT_ID, "text": text}
-    resp = requests.post(url, data=payload, timeout=20)
-    resp.raise_for_status()
+    parts = split_message(text)  # Telegram rejects messages over 4096 characters
+    for i, part in enumerate(parts, 1):
+        if len(parts) > 1:
+            part = f"({i}/{len(parts)})\n{part}"
+        resp = requests.post(url, data={"chat_id": CHAT_ID, "text": part}, timeout=20)
+        resp.raise_for_status()
 
 
 # ---------------------------------------------------------------------
