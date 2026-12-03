@@ -1,67 +1,133 @@
 {
-  "report_date": "2026-11-02",
-  "window_start": "2026-08-01",
-  "window_end": "2026-11-01",
+  "report_date": "2026-12-03",
+  "window_start": "2026-09-02",
+  "window_end": "2026-12-02",
   "companies": [
     {
       "rank": 1,
-      "symbol": "PFE",
-      "name": "Pfizer",
-      "pct_change": 21.93367471299741
+      "symbol": "PG",
+      "name": "Procter & Gamble",
+      "pct_change": 16.5131427797345
     },
     {
       "rank": 2,
-      "symbol": "CVX",
-      "name": "Chevron",
-      "pct_change": 21.91738906291485
+      "symbol": "COST",
+      "name": "Costco",
+      "pct_change": 16.002507560798463
     },
     {
       "rank": 3,
-      "symbol": "XOM",
-      "name": "Exxon Mobil",
-      "pct_change": 20.759707477875743
+      "symbol": "HON",
+      "name": "Honeywell",
+      "pct_change": 13.485704884748229
     },
     {
       "rank": 4,
-      "symbol": "CCI",
-      "name": "Crown Castle",
-      "pct_change": 15.572061506385193
+      "symbol": "UPS",
+      "name": "United Parcel Service",
+      "pct_change": 11.930878323834992
     },
     {
       "rank": 5,
-      "symbol": "AAPL",
-      "name": "Apple",
-      "pct_change": 13.581830018395946
+      "symbol": "CCI",
+      "name": "Crown Castle",
+      "pct_change": 11.461922260546586
     },
     {
       "rank": 6,
-      "symbol": "PG",
-      "name": "Procter & Gamble",
-      "pct_change": 11.450651859005312
+      "symbol": "DUK",
+      "name": "Duke Energy",
+      "pct_change": 8.1950895819509
     },
     {
       "rank": 7,
-      "symbol": "AMT",
-      "name": "American Tower",
-      "pct_change": 8.543352601156062
+      "symbol": "AAPL",
+      "name": "Apple",
+      "pct_change": 8.071766004177938
     },
     {
       "rank": 8,
-      "symbol": "KO",
-      "name": "Coca-Cola",
-      "pct_change": 8.312228874050188
+      "symbol": "LIN",
+      "name": "Linde",
+      "pct_change": 7.4469154283123284
     },
     {
       "rank": 9,
-      "symbol": "JNJ",
-      "name": "Johnson & Johnson",
-      "pct_change": 7.385719900947296
+      "symbol": "SHW",
+      "name": "Sherwin-Williams",
+      "pct_change": 7.420374339622637
     },
     {
       "rank": 10,
-      "symbol": "LIN",
-      "name": "Linde",
-      "pct_change": 7.030762332572182
+      "symbol": "SO",
+      "name": "Southern Company",
+      "pct_change": 6.533803646246161
     }
-  ]
+  ],
+  "previous": {
+    "report_date": "2026-11-02",
+    "window_end": "2026-11-01",
+    "companies": [
+      {
+        "rank": 1,
+        "symbol": "PFE",
+        "name": "Pfizer",
+        "pct_change": 21.93367471299741
+      },
+      {
+        "rank": 2,
+        "symbol": "CVX",
+        "name": "Chevron",
+        "pct_change": 21.91738906291485
+      },
+      {
+        "rank": 3,
+        "symbol": "XOM",
+        "name": "Exxon Mobil",
+        "pct_change": 20.759707477875743
+      },
+      {
+        "rank": 4,
+        "symbol": "CCI",
+        "name": "Crown Castle",
+        "pct_change": 15.572061506385193
+      },
+      {
+        "rank": 5,
+        "symbol": "AAPL",
+        "name": "Apple",
+        "pct_change": 13.581830018395946
+      },
+      {
+        "rank": 6,
+        "symbol": "PG",
+        "name": "Procter & Gamble",
+        "pct_change": 11.450651859005312
+      },
+      {
+        "rank": 7,
+        "symbol": "AMT",
+        "name": "American Tower",
+        "pct_change": 8.543352601156062
+      },
+      {
+        "rank": 8,
+        "symbol": "KO",
+        "name": "Coca-Cola",
+        "pct_change": 8.312228874050188
+      },
+      {
+        "rank": 9,
+        "symbol": "JNJ",
+        "name": "Johnson & Johnson",
+        "pct_change": 7.385719900947296
+      },
+      {
+        "rank": 10,
+        "symbol": "LIN",
+        "name": "Linde",
+        "pct_change": 7.030762332572182
+      }
+    ]
+  }
 }
