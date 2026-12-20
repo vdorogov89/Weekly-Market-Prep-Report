@@ -13,6 +13,9 @@ not "where will the price go".
 Data (all free, no scraping):
   - FRED (fredgraph.csv, no key): US 2Y/10Y yields, 10Y real yield (TIPS),
     VIX, S&P 500. Values are the previous business day's close.
+  - Fallbacks if FRED is unavailable: US Treasury daily yield/real-yield CSVs
+    (home.treasury.gov) for US 2Y/10Y/real 10Y/breakeven, and Yahoo Finance
+    (^VIX, ^GSPC) for VIX and S&P 500.
   - ECB data portal (no key): euro-area AAA yield curve, 2Y and 10Y spot
     rates (a close proxy for Bund yields), previous business day.
   - Twelve Data (secret TWELVE_DATA_API_KEY): EURUSD, GBPUSD, USDJPY, USDCHF,
@@ -43,6 +46,7 @@ Environment:
   JOURNAL_SHEET_CSV_URL                  optional (open positions block)
   STATE_FILE                             default macro_context_state.json
   DRY_RUN=1                              print instead of sending, state not saved
+  FORCE_SEND=1                           send even on weekends or if already sent today
 """
 
 import csv
@@ -71,23 +75,31 @@ WD_RU = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
 # Series helpers: a series is a list of (date, value) sorted by date
 # ---------------------------------------------------------------------
 
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
 def _get(url, params=None, timeout=40, tries=3):
     last = None
     for i in range(tries):
         try:
             r = requests.get(url, params=params, timeout=timeout,
-                             headers={"User-Agent": "macro-context-bot"})
+                             headers={"User-Agent": USER_AGENT})
             r.raise_for_status()
             return r
         except requests.RequestException as e:
             last = e
-            time.sleep(2 * (i + 1))
+            if i + 1 < tries:
+                time.sleep(2 * (i + 1))
     raise last
 
 
 def fetch_fred(series_id, days=420):
     start = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
-    r = _get("https://fred.stlouisfed.org/graph/fredgraph.csv", {"id": series_id, "cosd": start})
+    r = _get("https://fred.stlouisfed.org/graph/fredgraph.csv",
+             {"id": series_id, "cosd": start}, timeout=15, tries=2)
     out = []
     for row in csv.reader(io.StringIO(r.text)):
         if len(row) < 2 or not row[0][:1].isdigit():
@@ -98,6 +110,73 @@ def fetch_fred(series_id, days=420):
             continue  # FRED uses "." for missing days
     if not out:
         raise RuntimeError(f"FRED {series_id}: empty")
+    return out
+
+
+def fetch_treasury_curves(days=420):
+    """Official US Treasury daily nominal (2Y/10Y) and real (10Y TIPS) yield CSVs.
+    Fetches previous and current calendar years to guarantee >= 250 business days."""
+    now_utc = datetime.now(timezone.utc)
+    start = (now_utc - timedelta(days=days)).strftime("%Y-%m-%d")
+    years = sorted({(now_utc - timedelta(days=days)).year, now_utc.year})
+
+    def load_kind(kind, col_map):
+        buckets = {k: {} for k in col_map}
+        for y in years:
+            url = (f"https://home.treasury.gov/resource-center/data-chart-center/"
+                   f"interest-rates/daily-treasury-rates.csv/{y}/all")
+            r = _get(url, {"type": kind, "field_tdr_date_value": str(y),
+                           "page": "", "_format": "csv"}, timeout=25, tries=2)
+            for raw in csv.DictReader(io.StringIO(r.text.lstrip("\ufeff"))):
+                row = {(k or "").strip().upper(): (v or "").strip() for k, v in raw.items()}
+                raw_date = row.get("DATE", "")
+                if not raw_date:
+                    continue
+                try:
+                    iso = datetime.strptime(raw_date, "%m/%d/%Y").strftime("%Y-%m-%d")
+                except ValueError:
+                    continue
+                if iso < start:
+                    continue
+                for key, col in col_map.items():
+                    val = row.get(col, "")
+                    if val:
+                        try:
+                            buckets[key][iso] = float(val)
+                        except ValueError:
+                            pass
+        return {k: sorted(v.items()) for k, v in buckets.items() if v}
+
+    out = {}
+    try:
+        out.update(load_kind("daily_treasury_yield_curve", {"us2": "2 YR", "us10": "10 YR"}))
+    except Exception as e:  # noqa: BLE001
+        print(f"Treasury nominal failed: {e}")
+    try:
+        out.update(load_kind("daily_treasury_real_yield_curve", {"rr10": "10 YR"}))
+    except Exception as e:  # noqa: BLE001
+        print(f"Treasury real failed: {e}")
+    return out
+
+
+def fetch_yahoo_daily(symbol, days=420):
+    """Fallback daily close series from Yahoo Finance chart API (^VIX, ^GSPC)."""
+    start = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+    r = _get(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+             {"range": "2y", "interval": "1d"}, timeout=20, tries=2)
+    res = r.json()["chart"]["result"][0]
+    ts = res.get("timestamp") or []
+    closes = res["indicators"]["quote"][0].get("close") or []
+    by_date = {}
+    for t, c in zip(ts, closes):
+        if c is None:
+            continue
+        iso = datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d")
+        if iso >= start:
+            by_date[iso] = float(c)
+    out = sorted(by_date.items())
+    if not out:
+        raise RuntimeError(f"Yahoo {symbol}: empty")
     return out
 
 
@@ -120,6 +199,8 @@ def fetch_ecb(tenor, days=420):
 TD_SYMBOLS = {"EURUSD": "EUR/USD", "GBPUSD": "GBP/USD", "USDJPY": "USD/JPY",
               "USDCHF": "USD/CHF", "XAUUSD": "XAU/USD"}
 FRED_FX = {"EURUSD": "DEXUSEU", "GBPUSD": "DEXUSUK", "USDJPY": "DEXJPUS", "USDCHF": "DEXSZUS"}
+YAHOO_FX = {"EURUSD": "EURUSD=X", "GBPUSD": "GBPUSD=X", "USDJPY": "USDJPY=X",
+            "USDCHF": "USDCHF=X", "XAUUSD": "GC=F"}
 
 
 def fetch_twelvedata():
@@ -150,14 +231,29 @@ def fetch_twelvedata():
     return out
 
 
-def fetch_fx():
+def fetch_fx(fred_down=False):
     """Returns (dict name->series, note)."""
     try:
         return fetch_twelvedata(), ""
-    except Exception as e:  # noqa: BLE001 - any failure falls back to FRED
-        print(f"Twelve Data failed ({e}); falling back to FRED FX")
-    out = {name: fetch_fred(sid) for name, sid in FRED_FX.items()}
-    return out, "FX из FRED (резерв, с задержкой), золото недоступно"
+    except Exception as e:  # noqa: BLE001 - any failure falls back to FRED / Yahoo
+        print(f"Twelve Data failed ({e}); trying fallback FX")
+    if not fred_down:
+        try:
+            out = {name: fetch_fred(sid) for name, sid in FRED_FX.items()}
+            return out, "FX из FRED (резерв, с задержкой), золото недоступно"
+        except Exception as e:  # noqa: BLE001
+            print(f"FRED FX failed ({e}); trying Yahoo Finance FX")
+    out = {}
+    for name, ysym in YAHOO_FX.items():
+        try:
+            pts = fetch_yahoo_daily(ysym)
+            if len(pts) > 60:
+                out[name] = pts
+        except Exception as e:  # noqa: BLE001
+            print(f"Yahoo FX {name} failed: {e}")
+    if out:
+        return out, "FX и золото из Yahoo Finance (резерв)"
+    raise RuntimeError("all FX sources failed")
 
 
 def vals(s):
@@ -441,7 +537,7 @@ def cftc_line(c, invert_pair):
 # Open positions from the journal
 # ---------------------------------------------------------------------
 
-STOCK_LIKE = {"NDX", "AVGO", "MSTR", "GOOGL", "AMZN"}
+STOCK_LIKE = {"NDX", "AVGO", "MSTR", "GOOGL", "AMZN", "TSLA"}
 
 
 def fetch_open_positions():
@@ -489,11 +585,18 @@ def position_line(pos, results, risk):
 # Report
 # ---------------------------------------------------------------------
 
-def build_message(now, data, results, basket, risk, positions, fx_note, prev_labels, events=None, cftc=None):
+def build_message(now, data, results, basket, risk, positions, fx_note, prev_labels,
+                  events=None, cftc=None, fallback_note="", missing_note=""):
     lines = [f"\U0001F9ED Макро-контекст на {now.strftime('%d.%m.%Y')} ({WD_RU[now.weekday()]})"]
     us2, sp2, rr10 = data.get("us2"), data.get("sp2"), data.get("rr10")
-    stamp = us2[-1][0] if us2 else None
-    lines.append(f"Ставки на закрытие {dshort(stamp)}; цены на момент отчёта." if stamp else "")
+    stamp = (us2[-1][0] if us2 else data["us10"][-1][0] if data.get("us10")
+             else data["ea2"][-1][0] if data.get("ea2") else None)
+    if stamp:
+        lines.append(f"Ставки на закрытие {dshort(stamp)}; цены на момент отчёта.")
+    if fallback_note:
+        lines.append(f"({fallback_note})")
+    if missing_note:
+        lines.append(f"⚠ {missing_note}")
     lines.append("")
 
     lines.append("ДОЛЛАР И СТАВКИ")
@@ -539,12 +642,13 @@ def build_message(now, data, results, basket, risk, positions, fx_note, prev_lab
         stale = f", на {dshort(r['date'])}" if r["date"] < now.strftime("%Y-%m-%d")[:10] and fx_note else ""
         lines.append(f"{r['label'].split()[0]} {name} {num(r['last'], DECIMALS[name])} "
                      f"(1д {pct(r['ret1'])}, 5д {pct(r['ret5'])}{stale}) — {r['label'].split(' ', 1)[1]}")
-        lines.append(f"   {drv}; {link}; {trend}")
+        detail = "; ".join(part for part in (drv, link, trend) if part)
+        lines.append(f"   {detail}")
         if cftc and name in cftc:
             lines.append("   " + cftc_line(cftc[name], CFTC_MARKETS[name][1]))
         if r["diverge"]:
             lines.append("   ⚠ цена идёт против ставок при работающей связи: движение не от ставок")
-    if cftc:
+    if cftc and results:
         lines.append("(CFTC: уровень = у кого большинство позиций, поток = куда крупные спекулянты "
                      "добавили за неделю; ▲/▼ и цифры даны по направлению пары; в оценку ветра не входит)")
     if fx_note:
@@ -588,20 +692,64 @@ def load_state():
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             d = json.load(f)
-        return d.get("labels", {}) if isinstance(d, dict) else {}
+        if isinstance(d, dict):
+            return d.get("date", ""), d.get("labels", {})
     except (OSError, ValueError):
-        return {}
+        pass
+    return "", {}
 
 
 def main():
     now = datetime.now(timezone.utc) + timedelta(hours=3)  # Moscow date for the header
+    today = now.strftime("%Y-%m-%d")
+    dry = bool(os.environ.get("DRY_RUN"))
+    force = bool(os.environ.get("FORCE_SEND"))
+    prev_date, prev = load_state()
+
+    if not dry and not force:
+        if now.weekday() >= 5:
+            print("Weekend — skipping macro context (set FORCE_SEND=1 to override).")
+            return
+        if prev_date == today:
+            print(f"Macro context already sent for {today} — skipping (set FORCE_SEND=1 to override).")
+            return
+
     data = {}
+    fred_failed = False
     for key, sid in (("us2", "DGS2"), ("us10", "DGS10"), ("rr10", "DFII10"),
                      ("be10", "T10YIE"), ("vix", "VIXCLS"), ("spx", "SP500")):
+        if fred_failed:
+            continue
         try:
             data[key] = fetch_fred(sid)
         except Exception as e:  # noqa: BLE001
-            print(f"{sid} failed: {e}")
+            print(f"FRED {sid} failed: {e}")
+            fred_failed = True
+
+    fallback_used = []
+    if not all(k in data for k in ("us2", "us10", "rr10")):
+        tr = fetch_treasury_curves()
+        used_tr = False
+        for k in ("us2", "us10", "rr10"):
+            if k not in data and k in tr:
+                data[k] = tr[k]
+                used_tr = True
+        if used_tr:
+            fallback_used.append("ставки США из Минфина США")
+    if "be10" not in data and data.get("us10") and data.get("rr10"):
+        data["be10"] = spread(data["us10"], data["rr10"])
+
+    used_yh = False
+    for key, ysym in (("vix", "^VIX"), ("spx", "^GSPC")):
+        if key not in data:
+            try:
+                data[key] = fetch_yahoo_daily(ysym)
+                used_yh = True
+            except Exception as e:  # noqa: BLE001
+                print(f"Yahoo {ysym} failed: {e}")
+    if used_yh:
+        fallback_used.append("VIX/S&P из Yahoo Finance")
+
     for key, tenor in (("ea2", "SR_2Y"), ("ea10", "SR_10Y")):
         try:
             data[key] = fetch_ecb(tenor)
@@ -612,9 +760,19 @@ def main():
     if data.get("us10") and data.get("ea10"):
         data["sp10"] = spread(data["us10"], data["ea10"])
 
+    fallback_note = ("FRED недоступен — резерв: " + ", ".join(fallback_used)) if fallback_used else ""
+    missing = []
+    if not data.get("us2"):
+        missing.append("ставки США")
+    if not data.get("ea2"):
+        missing.append("ставки еврозоны (ЕЦБ)")
+    if not (data.get("vix") and data.get("spx")):
+        missing.append("блок риска (VIX/S&P 500)")
+    missing_note = ("Не загрузились: " + ", ".join(missing)) if missing else ""
+
     fx, fx_note = {}, ""
     try:
-        fx, fx_note = fetch_fx()
+        fx, fx_note = fetch_fx(fred_down=fred_failed)
     except Exception as e:  # noqa: BLE001
         print(f"FX failed: {e}")
         fx_note = "курсы недоступны"
@@ -630,15 +788,16 @@ def main():
         events = None   # block is omitted rather than claiming "no events"
     cftc = fetch_cftc()
 
-    prev = load_state()
-    message = build_message(now, data, results, basket, risk, positions, fx_note, prev, events, cftc)
+    message = build_message(now, data, results, basket, risk, positions, fx_note,
+                            prev, events, cftc, fallback_note=fallback_note,
+                            missing_note=missing_note)
 
-    if os.environ.get("DRY_RUN"):
+    if dry:
         print(message)
         return
     send_telegram(message)
     with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump({"date": now.strftime("%Y-%m-%d"),
+        json.dump({"date": today,
                    "labels": {n: r["label"] for n, r in results.items()}}, f, ensure_ascii=False, indent=2)
     print("Macro context sent.")
 

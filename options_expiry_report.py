@@ -42,6 +42,7 @@ UNDERLYING_MAP = {          # journal instrument -> Cboe symbol
     "NDX": "_NDX", "#NDX": "_NDX", "SPX": "_SPX", "US500": "_SPX",
     "AVGO": "AVGO", "#AVGO": "AVGO", "AMZN": "AMZN", "#AMZN": "AMZN",
     "GOOGL": "GOOGL", "#GOOGL": "GOOGL", "MSTR": "MSTR", "#MSTR": "MSTR",
+    "TSLA": "TSLA", "#TSLA": "TSLA",
     "XAUUSD": "GLD", "XAUUSDRFD": "GLD",
 }
 NAMES = {"_NDX": "NDX", "_SPX": "SPX", "GLD": "GLD (золото)"}
