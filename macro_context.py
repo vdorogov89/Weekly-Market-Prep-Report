@@ -56,7 +56,7 @@ import math
 import os
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import requests
 
@@ -581,6 +581,28 @@ def position_line(pos, results, risk):
     return f"• {ins} {pos['dir_text']}: {verdict} ({why})"
 
 
+# Key central bank policy dates (Q1 2027, Moscow time UTC+3) for 1-2 day advance alerts.
+# Update at the end of each quarter.
+CB_MEETINGS = [
+    (date(2027, 1, 27), "Федеральная резервная система США (ФРС США, 22:00 МСК; консенсус ~86% за +25 базисных пунктов)"),
+    (date(2027, 2, 4), "двойной четверг — Банк Англии (15:00, доклад) + Европейский центральный банк (ЕЦБ, 16:15, финал К. Лагард)"),
+    (date(2027, 3, 17), "супер-сутки (1/2) — Федеральная резервная система США (ФРС США, 21:00 МСК, новый точечный прогноз ставок)"),
+    (date(2027, 3, 18), "супер-сутки (2/2) — Национальный банк Швейцарии (НБШ, 11:30), Банк Англии (15:00), Европейский центральный банк (ЕЦБ, 16:15, дебют П. Эрнандеса де Коса)"),
+]
+CB_ALERT_DAYS = 2
+
+
+def cb_reminder_lines(today_date, window_days=CB_ALERT_DAYS):
+    """Advance reminder lines 0..window_days before major central bank decisions."""
+    out = []
+    for dt, desc in CB_MEETINGS:
+        delta = (dt - today_date).days
+        if 0 <= delta <= window_days:
+            when = "сегодня" if delta == 0 else "завтра" if delta == 1 else f"через {delta} дн."
+            out.append(f"\u23F0 Заседание центрального банка {when} ({dt.strftime('%d.%m')}): {desc}")
+    return out
+
+
 # ---------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------
@@ -597,6 +619,9 @@ def build_message(now, data, results, basket, risk, positions, fx_note, prev_lab
         lines.append(f"({fallback_note})")
     if missing_note:
         lines.append(f"⚠ {missing_note}")
+    cb_alerts = cb_reminder_lines(now.date())
+    if cb_alerts:
+        lines.extend(cb_alerts)
     lines.append("")
 
     lines.append("ДОЛЛАР И СТАВКИ")
